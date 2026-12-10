@@ -4,7 +4,9 @@
 #   1. Bootstrap CDK (first-time only)
 #   2. Deploy the WorkshopPlatformDev CDK stack (VPC, EKS, ECR, namespaces)
 #   3. Configure kubectl
-#   4. Install shared Helm releases (ingress-nginx, cert-manager, monitoring, ArgoCD)
+#   4. Bootstrap Argo CD and apply the dev app-of-apps root Application
+#      (pass --legacy-helm to install ingress-nginx, cert-manager, and
+#      kube-prometheus-stack imperatively via Helm instead of Argo CD)
 #   5. Apply network policies to app namespaces
 #
 # Prerequisites:
@@ -17,6 +19,7 @@
 #   export AWS_ACCESS_KEY_ID=...
 #   export AWS_SECRET_ACCESS_KEY=...
 #   ./scripts/deploy-dev.sh
+#   ./scripts/deploy-dev.sh --legacy-helm
 ################################################################################
 
 set -euo pipefail
@@ -26,6 +29,26 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CDK_DIR="$REPO_ROOT/cdk"
 REGION="${AWS_REGION:-us-east-1}"
 CLUSTER_NAME="workshop-dev"
+ROOT_APP_MANIFEST="${ROOT_APP_MANIFEST:-$REPO_ROOT/argocd/root-app-dev.yaml}"
+ROOT_APP_NAME="${ROOT_APP_NAME:-platform-shared-services-dev}"
+ARGOCD_SYNC_TIMEOUT="${ARGOCD_SYNC_TIMEOUT:-600}"
+LEGACY_HELM=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --legacy-helm)
+      LEGACY_HELM=true
+      ;;
+    -h|--help)
+      sed -n '2,22p' "${BASH_SOURCE[0]}"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
 
 echo "=========================================="
 echo "  Workshop Platform — Dev Deployment"
@@ -65,48 +88,83 @@ kubectl cluster-info
 kubectl get nodes
 
 ################################################################################
-# Step 4: Install shared Helm releases
+# Step 4: Bootstrap Argo CD and deploy shared services
 ################################################################################
 echo ""
-echo "[4/5] Installing shared Helm releases..."
+echo "[4/5] Bootstrapping Argo CD and deploying shared services..."
 
-# Add Helm repos
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx 2>/dev/null || true
-helm repo add jetstack https://charts.jetstack.io 2>/dev/null || true
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
 helm repo add argo https://argoproj.github.io/argo-helm 2>/dev/null || true
-helm repo update
 
-# Ingress NGINX
-echo "  Installing ingress-nginx..."
-helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
-  -f "$REPO_ROOT/helm-releases/ingress-nginx/values.yaml" \
-  -n ingress-nginx --create-namespace --wait --timeout 5m
+if [ "$LEGACY_HELM" = true ]; then
+  echo "  (--legacy-helm enabled: installing shared services imperatively via Helm)"
+  helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx 2>/dev/null || true
+  helm repo add jetstack https://charts.jetstack.io 2>/dev/null || true
+  helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
+  helm repo update
 
-# cert-manager
-echo "  Installing cert-manager..."
-helm upgrade --install cert-manager jetstack/cert-manager \
-  -f "$REPO_ROOT/helm-releases/cert-manager/values.yaml" \
-  -n cert-manager --create-namespace --wait --timeout 5m
+  # Ingress NGINX
+  echo "  Installing ingress-nginx..."
+  helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+    -f "$REPO_ROOT/helm-releases/ingress-nginx/values.yaml" \
+    -n ingress-nginx --create-namespace --wait --timeout 5m
 
-# Apply ClusterIssuers
-echo "  Applying ClusterIssuers..."
-kubectl apply -f "$REPO_ROOT/helm-releases/cert-manager/cluster-issuer.yaml"
+  # cert-manager
+  echo "  Installing cert-manager..."
+  helm upgrade --install cert-manager jetstack/cert-manager \
+    -f "$REPO_ROOT/helm-releases/cert-manager/values.yaml" \
+    -n cert-manager --create-namespace --wait --timeout 5m
 
-# Prometheus + Grafana
-echo "  Installing kube-prometheus-stack..."
-helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
-  -f "$REPO_ROOT/helm-releases/monitoring/prometheus/values.yaml" \
-  -f "$REPO_ROOT/helm-releases/monitoring/grafana/values.yaml" \
-  -n monitoring --create-namespace --wait --timeout 5m
+  # Prometheus + Grafana
+  echo "  Installing kube-prometheus-stack..."
+  helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
+    -f "$REPO_ROOT/helm-releases/monitoring/prometheus/values.yaml" \
+    -f "$REPO_ROOT/helm-releases/monitoring/grafana/values.yaml" \
+    -n monitoring --create-namespace --wait --timeout 5m
+else
+  helm repo update
+fi
 
-# Argo CD
+# Argo CD (always bootstrapped via Helm so it can manage the app-of-apps stack)
 echo "  Installing Argo CD..."
 helm upgrade --install argocd argo/argo-cd \
   -f "$REPO_ROOT/helm-releases/argocd/values.yaml" \
   -n argocd --create-namespace --wait --timeout 5m
 
-echo "  ✓ All Helm releases installed"
+if [ "$LEGACY_HELM" = false ]; then
+  echo "  Applying Argo CD root Application ($ROOT_APP_MANIFEST)..."
+  kubectl apply -f "$ROOT_APP_MANIFEST"
+
+  echo "  Waiting up to ${ARGOCD_SYNC_TIMEOUT}s for Argo CD root app and child apps to sync..."
+  DEADLINE=$((SECONDS + ARGOCD_SYNC_TIMEOUT))
+  CHILD_APPS=(ingress-nginx cert-manager cluster-issuers kube-prometheus-stack)
+
+  while true; do
+    ALL_READY=true
+    for APP in "$ROOT_APP_NAME" "${CHILD_APPS[@]}"; do
+      SYNC_STATUS="$(kubectl get application "$APP" -n argocd -o jsonpath='{.status.sync.status}' 2>/dev/null || true)"
+      HEALTH_STATUS="$(kubectl get application "$APP" -n argocd -o jsonpath='{.status.health.status}' 2>/dev/null || true)"
+      if [ "$SYNC_STATUS" != "Synced" ] || [ "$HEALTH_STATUS" != "Healthy" ]; then
+        ALL_READY=false
+        break
+      fi
+    done
+
+    if [ "$ALL_READY" = true ]; then
+      echo "  ✓ All Argo CD Applications are Synced and Healthy"
+      break
+    fi
+
+    if [ "$SECONDS" -ge "$DEADLINE" ]; then
+      echo "  ERROR: Timed out waiting for Argo CD Applications to sync:" >&2
+      kubectl get applications -n argocd >&2 || true
+      exit 1
+    fi
+
+    sleep 10
+  done
+else
+  echo "  ✓ Legacy Helm releases and Argo CD installed"
+fi
 
 ################################################################################
 # Step 5: Apply network policies to app namespaces
@@ -132,6 +190,9 @@ echo "Cluster:        $CLUSTER_NAME"
 echo "Region:         $REGION"
 echo "kubectl config: $(kubectl config current-context)"
 echo ""
+echo "Argo CD Applications:"
+kubectl get applications -n argocd 2>/dev/null || echo "  (no Argo CD Applications found)"
+echo ""
 echo "Shared services:"
 kubectl get pods -A --no-headers | awk '{print "  "$1"/"$2" ("$3")"}' | head -20
 echo ""
@@ -144,5 +205,5 @@ echo "  kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.
 echo ""
 echo "Next steps:"
 echo "  1. Push app container images to ECR"
-echo "  2. Deploy app Helm charts via ArgoCD or helm install"
+echo "  2. Deploy app Helm charts via ArgoCD (see docs/gitops.md)"
 echo "  3. See docs/onboarding.md for app team instructions"
