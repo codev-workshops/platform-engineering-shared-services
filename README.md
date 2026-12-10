@@ -45,16 +45,25 @@ helm-releases/
 ├── monitoring/
 │   ├── prometheus/          # Prometheus stack values
 │   └── grafana/             # Grafana dashboards + values
-├── external-dns/            # ExternalDNS for Route 53
-└── argocd/                  # Argo CD for GitOps deployments
+├── external-dns/            # ExternalDNS for Route 53 (not yet managed by ArgoCD)
+└── argocd/                  # Argo CD bootstrap values (+ custom health checks)
+argocd/
+├── root-app.yaml            # Default root Application (app-of-apps -> overlays/dev)
+├── root-app-dev.yaml        # Dev root Application
+├── root-app-staging.yaml    # Staging root Application
+├── root-app-prod.yaml       # Prod root Application
+└── apps/
+    ├── base/                # Base child Applications (ingress-nginx, cert-manager, cluster-issuers, monitoring)
+    └── overlays/            # Kustomize overlays per environment (dev, staging, prod)
 k8s/
 ├── network-policies/        # Default-deny + allow templates per namespace
 └── resource-quotas/         # Standard resource quota templates
 scripts/
-├── deploy-dev.sh            # End-to-end dev deployment (bootstrap → infra → helm)
+├── deploy-dev.sh            # End-to-end dev deployment (bootstrap → infra → ArgoCD app-of-apps)
 └── teardown-dev.sh          # Destroy dev environment to save costs
 docs/
 ├── architecture.md          # Platform architecture overview
+├── gitops.md                # Argo CD app-of-apps layout, promotion, health checks, rollback
 └── onboarding.md            # How app teams onboard to the platform
 ```
 
@@ -68,7 +77,7 @@ export AWS_SECRET_ACCESS_KEY=...
 ./scripts/deploy-dev.sh
 ```
 
-This bootstraps CDK, deploys the `WorkshopPlatformDev` stack, configures kubectl, and installs all shared Helm releases. Takes ~20 minutes for a fresh cluster.
+This bootstraps CDK, deploys the `WorkshopPlatformDev` stack, configures kubectl, bootstraps Argo CD, and applies `argocd/root-app-dev.yaml` to reconcile all shared services via GitOps (see [`docs/gitops.md`](docs/gitops.md)). Takes ~20 minutes for a fresh cluster.
 
 ### Manual Step-by-Step
 
@@ -83,10 +92,12 @@ npx cdk deploy WorkshopPlatformDev --require-approval never
 # 3. Configure kubectl
 aws eks update-kubeconfig --region us-east-1 --name workshop-dev
 
-# 4. Install Helm releases (see deploy-dev.sh for full list)
-helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
-  -f helm-releases/ingress-nginx/values.yaml \
-  -n ingress-nginx --create-namespace
+# 4. Bootstrap Argo CD and apply the dev app-of-apps root Application
+helm repo add argo https://argoproj.github.io/argo-helm
+helm upgrade --install argocd argo/argo-cd \
+  -f helm-releases/argocd/values.yaml \
+  -n argocd --create-namespace --wait --timeout 5m
+kubectl apply -f argocd/root-app-dev.yaml
 ```
 
 ### Teardown (Stop AWS Charges)

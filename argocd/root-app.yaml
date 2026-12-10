@@ -1,0 +1,33 @@
+# Default root Application (app-of-apps) pointing at the dev overlay.
+# For environment-specific clusters, prefer root-app-dev.yaml, root-app-staging.yaml,
+# or root-app-prod.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-shared-services
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  revisionHistoryLimit: 10
+  source:
+    repoURL: https://github.com/codev-workshops/platform-engineering-shared-services.git
+    targetRevision: main
+    path: argocd/apps/overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
