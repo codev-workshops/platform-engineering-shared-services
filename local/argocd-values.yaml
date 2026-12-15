@@ -4,6 +4,9 @@ server:
 redis:
   image:
     repository: docker.io/library/redis
+repoServer:
+  extraArgs:
+    - --revision-cache-expiration=10s
 configs:
   cm:
     timeout.reconciliation: 30s
