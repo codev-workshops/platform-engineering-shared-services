@@ -1,0 +1,12 @@
+controller:
+  replicaCount: 1
+  service:
+    type: NodePort
+    annotations: null
+    nodePorts:
+      http: 30080
+      https: 30443
+  metrics:
+    enabled: false
+    serviceMonitor:
+      enabled: false

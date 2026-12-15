@@ -1,0 +1,10 @@
+server:
+  ingress:
+    enabled: false
+redis:
+  image:
+    repository: docker.io/library/redis
+configs:
+  cm:
+    timeout.reconciliation: 30s
+    timeout.reconciliation.jitter: 0s

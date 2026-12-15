@@ -1,0 +1,7 @@
+installCRDs: false
+crds:
+  enabled: true
+prometheus:
+  enabled: false
+  servicemonitor:
+    enabled: false
