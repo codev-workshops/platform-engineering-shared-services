@@ -55,7 +55,8 @@ scripts/
 └── teardown-dev.sh          # Destroy dev environment to save costs
 docs/
 ├── architecture.md          # Platform architecture overview
-└── onboarding.md            # How app teams onboard to the platform
+├── onboarding.md            # How app teams onboard to the platform
+└── runbooks/                # Platform operations procedures
 ```
 
 ## Quick Start
@@ -109,6 +110,14 @@ Application teams deploy their own Helm charts into dedicated namespaces. They d
 8. **Network policies** — default-deny with explicit ingress/egress rules
 
 See [`docs/onboarding.md`](docs/onboarding.md) for detailed instructions.
+
+## Documentation
+
+- [Platform architecture](docs/architecture.md)
+- [App team onboarding](docs/onboarding.md)
+- [Platform runbooks](docs/runbooks/README.md): [deployment](docs/runbooks/deployment.md),
+  [rollback and teardown](docs/runbooks/rollback.md), [incident management](docs/runbooks/incident-management.md),
+  and [monitoring](docs/runbooks/monitoring.md).
 
 ## Platform vs Service IaC Split
 
